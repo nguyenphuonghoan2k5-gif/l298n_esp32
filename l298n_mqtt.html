@@ -1,0 +1,326 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 L298N MQTT Controller</title>
+
+  <!-- MQTT JavaScript -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+    }
+
+    body {
+      font-family: Arial, sans-serif;
+      background: #0f172a;
+      color: #f8fafc;
+      text-align: center;
+      margin: 0;
+      padding: 24px 14px;
+    }
+
+    .container {
+      max-width: 400px;
+      margin: auto;
+      background: #1e293b;
+      padding: 24px 20px;
+      border-radius: 16px;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.4);
+    }
+
+    h2 {
+      margin: 0 0 16px;
+      color: #38bdf8;
+    }
+
+    .status {
+      margin: 10px 0;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: bold;
+    }
+
+    .online {
+      background: #14532d;
+      color: #bbf7d0;
+    }
+
+    .offline {
+      background: #7f1d1d;
+      color: #fecaca;
+    }
+
+    .motor-state {
+      margin: 18px 0;
+      padding: 12px;
+      border-radius: 10px;
+      background: #334155;
+      font-size: 16px;
+      font-weight: bold;
+      color: #e2e8f0;
+    }
+
+    .pad {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 20px;
+    }
+
+    button {
+      padding: 18px 6px;
+      border: none;
+      border-radius: 12px;
+      color: #ffffff;
+      background: #2563eb;
+      font-size: 15px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: transform 0.08s, background 0.15s, opacity 0.15s;
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.95);
+      background: #1d4ed8;
+    }
+
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .stop {
+      background: #dc2626;
+    }
+
+    .stop:active:not(:disabled) {
+      background: #b91c1c;
+    }
+
+    .empty {
+      visibility: hidden;
+    }
+
+    .slider-box {
+      text-align: left;
+      background: #0f172a;
+      padding: 14px;
+      border-radius: 12px;
+    }
+
+    .slider-box label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      margin-bottom: 8px;
+      color: #cbd5e1;
+    }
+
+    input[type=range] {
+      width: 100%;
+      height: 8px;
+      cursor: pointer;
+    }
+
+    input[type=range]:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+    }
+
+    .info {
+      color: #94a3b8;
+      font-size: 12px;
+      margin-top: 16px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <h2>ESP32 L298N (MQTT)</h2>
+
+  <div id="connection" class="status offline">
+    MQTT: Đang kết nối...
+  </div>
+
+  <div id="device" class="status offline">
+    ESP32: Chưa xác định
+  </div>
+
+  <div class="motor-state" id="motorState">
+    Trạng thái: Chưa xác định
+  </div>
+
+  <div class="pad">
+    <div class="empty"></div>
+    <button id="btnForward" disabled>▲ TIẾN</button>
+    <div class="empty"></div>
+
+    <button id="btnLeft" disabled>◀ TRÁI</button>
+    <button id="btnStop" class="stop" disabled>■ DỪNG</button>
+    <button id="btnRight" disabled>▶ PHẢI</button>
+
+    <div class="empty"></div>
+    <button id="btnBackward" disabled>▼ LÙI</button>
+    <div class="empty"></div>
+  </div>
+
+  <div class="slider-box">
+    <label for="speedSlider">
+      <span>Tốc độ (PWM)</span>
+      <span id="speedValue">200</span>
+    </label>
+    <input type="range" id="speedSlider" min="0" max="255" value="200" disabled>
+  </div>
+
+  <p class="info">
+    Phím tắt: ↑ ↓ ← → hoặc W A S D, phím Space để Dừng<br>
+    Điều khiển L298N từ xa qua MQTT Broker
+  </p>
+</div>
+
+<script>
+  // ===== 1. CAU HINH MQTT (PHAI TRUNG VOI CODE ESP32) =====
+  const BROKER = "wss://broker.emqx.io:8084/mqtt";
+
+  // Ban co the doi ma "esp32_l298n_01" thanh ma rieng cua ban
+  const BASE_TOPIC = "iot/demo/esp32_l298n_01";
+
+  const topicCmd    = BASE_TOPIC + "/cmd";    // Gui lenh: forward, backward, left, right, stop
+  const topicSpeed  = BASE_TOPIC + "/speed";  // Gui toc do: 0 - 255
+  const topicState  = BASE_TOPIC + "/state";  // Nhan trang thai dong co tu ESP32
+  const topicStatus = BASE_TOPIC + "/status"; // Nhan trang thai thiet bi: online / offline (LWT)
+
+  const clientId = "WEB_L298N_" + Math.random().toString(16).slice(2);
+
+  // ===== 2. CAC THANH PHAN GIAO DIEN =====
+  const connection  = document.getElementById("connection");
+  const device      = document.getElementById("device");
+  const motorState  = document.getElementById("motorState");
+  const speedSlider = document.getElementById("speedSlider");
+  const speedValue  = document.getElementById("speedValue");
+
+  const btnForward  = document.getElementById("btnForward");
+  const btnBackward = document.getElementById("btnBackward");
+  const btnLeft     = document.getElementById("btnLeft");
+  const btnRight    = document.getElementById("btnRight");
+  const btnStop     = document.getElementById("btnStop");
+
+  const controlButtons = [btnForward, btnBackward, btnLeft, btnRight, btnStop];
+  let deviceOnline = false;
+
+  function setControlsEnabled(enabled) {
+    deviceOnline = enabled;
+    controlButtons.forEach(btn => btn.disabled = !enabled);
+    speedSlider.disabled = !enabled;
+  }
+
+  // ===== 3. KET NOI MQTT =====
+  const client = mqtt.connect(BROKER, {
+    clientId: clientId,
+    clean: true,
+    connectTimeout: 10000,
+    reconnectPeriod: 3000
+  });
+
+  // ===== 4. KHI KET NOI THANH CONG =====
+  client.on("connect", function () {
+    connection.innerText = "MQTT: Đã kết nối";
+    connection.className = "status online";
+
+    client.subscribe([topicState, topicStatus]);
+  });
+
+  // ===== 5. KHI NHAN DU LIEU =====
+  client.on("message", function (topic, message) {
+    const value = message.toString().trim();
+
+    if (topic === topicStatus) {
+      if (value === "online") {
+        device.innerText = "ESP32: ONLINE";
+        device.className = "status online";
+        setControlsEnabled(true);
+      } else {
+        device.innerText = "ESP32: OFFLINE";
+        device.className = "status offline";
+        setControlsEnabled(false);
+      }
+    }
+
+    if (topic === topicState) {
+      motorState.innerText = "Trạng thái: " + value;
+    }
+  });
+
+  // ===== 6. HAM GUI LENH =====
+  function sendCommand(command) {
+    if (!client.connected) {
+      alert("Chưa kết nối MQTT!");
+      return;
+    }
+    if (!deviceOnline) return;
+
+    client.publish(topicCmd, command, { qos: 0, retain: false });
+  }
+
+  function sendSpeed(speed) {
+    if (!client.connected || !deviceOnline) return;
+    client.publish(topicSpeed, String(speed), { qos: 0, retain: false });
+  }
+
+  // ===== 7. SU KIEN NUT BAM & THANH TRUOT =====
+  btnForward.addEventListener("click",  () => sendCommand("forward"));
+  btnBackward.addEventListener("click", () => sendCommand("backward"));
+  btnLeft.addEventListener("click",     () => sendCommand("left"));
+  btnRight.addEventListener("click",    () => sendCommand("right"));
+  btnStop.addEventListener("click",     () => sendCommand("stop"));
+
+  speedSlider.addEventListener("input", function () {
+    speedValue.innerText = this.value;
+  });
+
+  speedSlider.addEventListener("change", function () {
+    sendSpeed(this.value);
+  });
+
+  // Ho tro phim tat ban phim tren may tinh
+  document.addEventListener("keydown", function (e) {
+    if (e.repeat || !deviceOnline) return;
+    switch (e.key) {
+      case "ArrowUp":    case "w": case "W": sendCommand("forward");  break;
+      case "ArrowDown":  case "s": case "S": sendCommand("backward"); break;
+      case "ArrowLeft":  case "a": case "A": sendCommand("left");     break;
+      case "ArrowRight": case "d": case "D": sendCommand("right");    break;
+      case " ":
+        e.preventDefault();
+        sendCommand("stop");
+        break;
+    }
+  });
+
+  // ===== 8. XU LY MAT KET NOI =====
+  client.on("reconnect", function () {
+    connection.innerText = "MQTT: Đang kết nối lại...";
+    connection.className = "status offline";
+    setControlsEnabled(false);
+  });
+
+  client.on("offline", function () {
+    connection.innerText = "MQTT: Mất kết nối";
+    connection.className = "status offline";
+    setControlsEnabled(false);
+  });
+
+  client.on("error", function (error) {
+    console.log("MQTT Error:", error);
+  });
+</script>
+
+</body>
+</html>
