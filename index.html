@@ -81,9 +81,12 @@
       font-size: 15px;
       font-weight: bold;
       cursor: pointer;
+      touch-action: none;
+      -webkit-touch-callout: none;
       transition: transform 0.08s, background 0.15s, opacity 0.15s;
     }
 
+    button.holding,
     button:active:not(:disabled) {
       transform: scale(0.95);
       background: #1d4ed8;
@@ -180,7 +183,7 @@
   </div>
 
   <p class="info">
-    Phím tắt: ↑ ↓ ← → hoặc W A S D, phím Space để Dừng<br>
+    Nhấn giữ nút (hoặc phím ↑ ↓ ← → / W A S D) để chạy, nhả ra để dừng<br>
     Điều khiển L298N từ xa qua MQTT Broker
   </p>
 </div>
@@ -274,12 +277,71 @@
     client.publish(topicSpeed, String(speed), { qos: 0, retain: false });
   }
 
-  // ===== 7. SU KIEN NUT BAM & THANH TRUOT =====
-  btnForward.addEventListener("click",  () => sendCommand("forward"));
-  btnBackward.addEventListener("click", () => sendCommand("backward"));
-  btnLeft.addEventListener("click",     () => sendCommand("left"));
-  btnRight.addEventListener("click",    () => sendCommand("right"));
-  btnStop.addEventListener("click",     () => sendCommand("stop"));
+  // ===== 7. SU KIEN NHAN GIU / NHA DE DUNG & THANH TRUOT =====
+  let activeDirection = null;
+  let activeButton = null;
+  let activeKey = null;
+
+  function startMove(command, btn) {
+    if (!deviceOnline) return;
+    if (activeDirection === command) return;
+    activeDirection = command;
+    if (activeButton && activeButton !== btn) {
+      activeButton.classList.remove("holding");
+    }
+    activeButton = btn || null;
+    if (activeButton) activeButton.classList.add("holding");
+    sendCommand(command);
+  }
+
+  function stopMove() {
+    if (activeButton) {
+      activeButton.classList.remove("holding");
+      activeButton = null;
+    }
+    activeKey = null;
+    if (activeDirection !== null) {
+      activeDirection = null;
+      sendCommand("stop");
+    }
+  }
+
+  function bindHoldButton(btn, command) {
+    btn.addEventListener("pointerdown", function (e) {
+      if (btn.disabled || !deviceOnline) return;
+      e.preventDefault();
+      if (btn.setPointerCapture) {
+        try { btn.setPointerCapture(e.pointerId); } catch (_) {}
+      }
+      startMove(command, btn);
+    });
+    btn.addEventListener("pointerup", stopMove);
+    btn.addEventListener("pointercancel", stopMove);
+    btn.addEventListener("contextmenu", e => e.preventDefault());
+  }
+
+  bindHoldButton(btnForward,  "forward");
+  bindHoldButton(btnBackward, "backward");
+  bindHoldButton(btnLeft,     "left");
+  bindHoldButton(btnRight,    "right");
+
+  btnStop.addEventListener("click", function () {
+    activeDirection = null;
+    activeKey = null;
+    if (activeButton) {
+      activeButton.classList.remove("holding");
+      activeButton = null;
+    }
+    sendCommand("stop");
+  });
+
+  // Dam bao dung dong co neu tha chuot ngoai nut, chuyen tab hoac mat focus
+  window.addEventListener("pointerup", stopMove);
+  window.addEventListener("pointercancel", stopMove);
+  window.addEventListener("blur", stopMove);
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) stopMove();
+  });
 
   speedSlider.addEventListener("input", function () {
     speedValue.innerText = this.value;
@@ -289,18 +351,51 @@
     sendSpeed(this.value);
   });
 
-  // Ho tro phim tat ban phim tren may tinh
+  // Ho tro nhan giu phim tren may tinh, nha phim de dung
+  function mapKeyToCommand(key) {
+    switch (key) {
+      case "ArrowUp":    case "w": case "W": return "forward";
+      case "ArrowDown":  case "s": case "S": return "backward";
+      case "ArrowLeft":  case "a": case "A": return "left";
+      case "ArrowRight": case "d": case "D": return "right";
+      default: return null;
+    }
+  }
+
+  function mapCommandToButton(command) {
+    switch (command) {
+      case "forward":  return btnForward;
+      case "backward": return btnBackward;
+      case "left":     return btnLeft;
+      case "right":    return btnRight;
+      default: return null;
+    }
+  }
+
   document.addEventListener("keydown", function (e) {
     if (e.repeat || !deviceOnline) return;
-    switch (e.key) {
-      case "ArrowUp":    case "w": case "W": sendCommand("forward");  break;
-      case "ArrowDown":  case "s": case "S": sendCommand("backward"); break;
-      case "ArrowLeft":  case "a": case "A": sendCommand("left");     break;
-      case "ArrowRight": case "d": case "D": sendCommand("right");    break;
-      case " ":
-        e.preventDefault();
-        sendCommand("stop");
-        break;
+    if (e.key === " ") {
+      e.preventDefault();
+      activeDirection = null;
+      activeKey = null;
+      if (activeButton) {
+        activeButton.classList.remove("holding");
+        activeButton = null;
+      }
+      sendCommand("stop");
+      return;
+    }
+    const cmd = mapKeyToCommand(e.key);
+    if (cmd) {
+      e.preventDefault();
+      activeKey = e.key;
+      startMove(cmd, mapCommandToButton(cmd));
+    }
+  });
+
+  document.addEventListener("keyup", function (e) {
+    if (activeKey && e.key === activeKey) {
+      stopMove();
     }
   });
 
@@ -309,7 +404,7 @@
     connection.innerText = "MQTT: Đang kết nối lại...";
     connection.className = "status offline";
     setControlsEnabled(false);
-  });
+  });        
 
   client.on("offline", function () {
     connection.innerText = "MQTT: Mất kết nối";
